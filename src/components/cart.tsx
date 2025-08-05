@@ -74,7 +74,7 @@ export default function Cart() {
               onClick={toggleCart}
               className="rounded-full p-1 hover:bg-[#2e160e]/10"
               aria-label="Close cart">
-              <X size={20} />
+              <X size={20} className="cursor-pointer" />
             </button>
           </div>
 
