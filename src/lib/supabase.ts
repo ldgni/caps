@@ -1,10 +1,7 @@
-import { createClient } from "@supabase/supabase-js";
+import { neon } from "@neondatabase/serverless";
 
-// Create a Supabase client
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-
-export const supabase = createClient(supabaseUrl, supabaseKey);
+// Create a Neon client
+const sql = neon(process.env.DATABASE_URL!);
 
 // Define types for our order items
 export interface OrderItem {
@@ -17,10 +14,48 @@ export interface OrderItem {
 // Initialize the database schema if it doesn't exist
 export async function initDb() {
   try {
-    // Supabase doesn't require manual schema creation in the same way
-    // as Neon/Postgres when using the client library.
-    // You would typically create your tables in the Supabase dashboard
-    // or use migrations. This function is kept for compatibility.
+    // Create newsletter_subscribers table
+    await sql`
+      CREATE TABLE IF NOT EXISTS newsletter_subscribers (
+        id SERIAL PRIMARY KEY,
+        email VARCHAR(255) UNIQUE NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `;
+
+    // Create contact_messages table
+    await sql`
+      CREATE TABLE IF NOT EXISTS contact_messages (
+        id SERIAL PRIMARY KEY,
+        first_name VARCHAR(255) NOT NULL,
+        last_name VARCHAR(255) NOT NULL,
+        email VARCHAR(255) NOT NULL,
+        order_id VARCHAR(255),
+        message TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `;
+
+    // Create orders table
+    await sql`
+      CREATE TABLE IF NOT EXISTS orders (
+        id VARCHAR(255) PRIMARY KEY,
+        customer_first_name VARCHAR(255) NOT NULL,
+        customer_last_name VARCHAR(255) NOT NULL,
+        customer_email VARCHAR(255) NOT NULL,
+        shipping_address TEXT NOT NULL,
+        shipping_city VARCHAR(255) NOT NULL,
+        shipping_postal_code VARCHAR(20) NOT NULL,
+        shipping_country VARCHAR(255) NOT NULL,
+        items JSONB NOT NULL,
+        subtotal DECIMAL(10,2) NOT NULL,
+        shipping_cost DECIMAL(10,2) NOT NULL,
+        total DECIMAL(10,2) NOT NULL,
+        status VARCHAR(50) DEFAULT 'pending',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `;
 
     return { success: true };
   } catch (error) {
@@ -32,18 +67,30 @@ export async function initDb() {
 // Add a subscriber to the newsletter
 export async function addSubscriber(email: string) {
   try {
-    const { data, error } = await supabase
-      .from("newsletter_subscribers")
-      .insert([{ email }])
-      .select()
-      .single();
+    // Check if subscriber already exists
+    const existingSubscriber = await sql`
+      SELECT id FROM newsletter_subscribers WHERE email = ${email}
+    `;
 
-    if (error) throw error;
+    if (existingSubscriber.length > 0) {
+      return {
+        success: true,
+        data: null,
+        isNewSubscriber: false,
+      };
+    }
+
+    // Insert new subscriber
+    const result = await sql`
+      INSERT INTO newsletter_subscribers (email)
+      VALUES (${email})
+      RETURNING id, email, created_at
+    `;
 
     return {
       success: true,
-      data,
-      isNewSubscriber: !!data,
+      data: result[0],
+      isNewSubscriber: true,
     };
   } catch (error) {
     console.error("Error adding subscriber:", error);
@@ -60,25 +107,15 @@ export async function saveContactMessage(
   message: string,
 ) {
   try {
-    const { data, error } = await supabase
-      .from("contact_messages")
-      .insert([
-        {
-          first_name: firstName,
-          last_name: lastName,
-          email,
-          order_id: orderId,
-          message,
-        },
-      ])
-      .select()
-      .single();
-
-    if (error) throw error;
+    const result = await sql`
+      INSERT INTO contact_messages (first_name, last_name, email, order_id, message)
+      VALUES (${firstName}, ${lastName}, ${email}, ${orderId}, ${message})
+      RETURNING id, first_name, last_name, email, order_id, message, created_at
+    `;
 
     return {
       success: true,
-      data,
+      data: result[0],
     };
   } catch (error) {
     console.error("Error saving contact message:", error);
@@ -102,33 +139,23 @@ export async function saveOrder(
   total: number,
 ) {
   try {
-    const { data, error } = await supabase
-      .from("orders")
-      .insert([
-        {
-          id: orderId,
-          customer_first_name: customerFirstName,
-          customer_last_name: customerLastName,
-          customer_email: customerEmail,
-          shipping_address: shippingAddress,
-          shipping_city: shippingCity,
-          shipping_postal_code: shippingPostalCode,
-          shipping_country: shippingCountry,
-          items,
-          subtotal,
-          shipping_cost: shippingCost,
-          total,
-          status: "pending",
-        },
-      ])
-      .select()
-      .single();
-
-    if (error) throw error;
+    const result = await sql`
+      INSERT INTO orders (
+        id, customer_first_name, customer_last_name, customer_email,
+        shipping_address, shipping_city, shipping_postal_code, shipping_country,
+        items, subtotal, shipping_cost, total, status
+      )
+      VALUES (
+        ${orderId}, ${customerFirstName}, ${customerLastName}, ${customerEmail},
+        ${shippingAddress}, ${shippingCity}, ${shippingPostalCode}, ${shippingCountry},
+        ${JSON.stringify(items)}, ${subtotal}, ${shippingCost}, ${total}, 'pending'
+      )
+      RETURNING *
+    `;
 
     return {
       success: true,
-      data,
+      data: result[0],
     };
   } catch (error) {
     console.error("Error saving order:", error);
@@ -139,17 +166,13 @@ export async function saveOrder(
 // Get order by ID
 export async function getOrderById(orderId: string) {
   try {
-    const { data, error } = await supabase
-      .from("orders")
-      .select("*")
-      .eq("id", orderId)
-      .single();
-
-    if (error && error.code !== "PGRST116") throw error; // PGRST116 is "row not found"
+    const result = await sql`
+      SELECT * FROM orders WHERE id = ${orderId}
+    `;
 
     return {
       success: true,
-      data: data || null,
+      data: result.length > 0 ? result[0] : null,
     };
   } catch (error) {
     console.error("Error fetching order:", error);
